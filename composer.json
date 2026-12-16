@@ -1,6 +1,6 @@
 {
   "name": "johnnyxlemonade/admin-image",
-  "description": "Reusable Lemonade module image URL delivery over the Framework image pipeline.",
+  "description": "Declarative image variants and public image delivery for Lemonade Framework applications.",
   "type": "library",
   "license": "Apache-2.0",
   "authors": [
