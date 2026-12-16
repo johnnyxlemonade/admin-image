@@ -87,6 +87,8 @@ final class ImageControllerTest extends TestCase
         self::assertNotSame('', $first->getHeaderLine('Last-Modified'));
         self::assertSame('variant', (string) $first->getBody());
         self::assertSame(200, $second->getStatusCode());
+        self::assertSame($first->getHeaderLine('ETag'), $second->getHeaderLine('ETag'));
+        self::assertStringStartsWith('W/"', $first->getHeaderLine('ETag'));
         self::assertSame(1, $renderer->calls);
     }
 
@@ -103,6 +105,11 @@ final class ImageControllerTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         self::assertSame('image/png', $response->getHeaderLine('Content-Type'));
         self::assertSame('original', (string) $response->getBody());
+        self::assertSame(
+            $response->getHeaderLine('ETag'),
+            $controller->show('original', '123', $this->request())->getHeaderLine('ETag'),
+        );
+        self::assertStringStartsWith('W/"', $response->getHeaderLine('ETag'));
         self::assertSame(0, $renderer->calls);
     }
 
@@ -154,7 +161,8 @@ final class ImageControllerTest extends TestCase
             self::assertSame(200, $controller->show('card', '123', $request)->getStatusCode());
         }
 
-        foreach (['W/' . $first->getHeaderLine('ETag'), '"other", W/' . $first->getHeaderLine('ETag'), '*'] as $etag) {
+        $strongEquivalent = substr($first->getHeaderLine('ETag'), 2);
+        foreach ([$strongEquivalent, '"other", ' . $strongEquivalent, '"other,tag", ' . $strongEquivalent, '*'] as $etag) {
             $request = $this->request()
                 ->withHeader('If-None-Match', $etag)
                 ->withHeader('If-Modified-Since', 'Sun, 06 Nov 1994 08:49:37 GMT');
@@ -163,7 +171,7 @@ final class ImageControllerTest extends TestCase
         }
     }
 
-    public function testChangedBytesAtSamePathInvalidateEtagEvenWithSameSizeAndMtime(): void
+    public function testEtagDoesNotReadContentWhenImmutableSourceMetadataIsUnchanged(): void
     {
         [$controller, $renderer, $path] = $this->storedOriginal();
         $first = $controller->show('original', '123', $this->request());
@@ -177,13 +185,56 @@ final class ImageControllerTest extends TestCase
             ->withHeader('If-Modified-Since', $first->getHeaderLine('Last-Modified'));
         $response = $controller->show('original', '123', $request);
 
+        self::assertSame(304, $response->getStatusCode());
+        self::assertSame($first->getHeaderLine('ETag'), $response->getHeaderLine('ETag'));
+        self::assertSame('', (string) $response->getBody());
+        self::assertSame(0, $renderer->calls);
+    }
+
+    public function testReplacementSourceVersionChangesOriginalEtag(): void
+    {
+        [$firstController, , $path] = $this->storedOriginal('version-one');
+        $first = $firstController->show('original', '123', $this->request());
+        $firstVariant = $firstController->show('card', '123', $this->request());
+        file_put_contents($path, 'replaced');
+
+        [$replacementController] = $this->controllerWithRenderer(sourceVersion: 'version-two');
+        $response = $replacementController->show(
+            'original',
+            '123',
+            $this->request()->withHeader('If-None-Match', $first->getHeaderLine('ETag')),
+        );
+
         self::assertSame(200, $response->getStatusCode());
         self::assertNotSame($first->getHeaderLine('ETag'), $response->getHeaderLine('ETag'));
         self::assertSame('replaced', (string) $response->getBody());
-        self::assertSame(0, $renderer->calls);
-        $unchanged = $controller->show('original', '123', $this->request()->withHeader('If-None-Match', $response->getHeaderLine('ETag')));
-        self::assertSame(304, $unchanged->getStatusCode());
-        self::assertSame('', (string) $unchanged->getBody());
+
+        $variant = $replacementController->show(
+            'card',
+            '123',
+            $this->request()->withHeader('If-None-Match', $firstVariant->getHeaderLine('ETag')),
+        );
+        self::assertSame(200, $variant->getStatusCode());
+        self::assertNotSame($firstVariant->getHeaderLine('ETag'), $variant->getHeaderLine('ETag'));
+    }
+
+    public function testVariantDefinitionAndNameProduceDistinctEtags(): void
+    {
+        [$controller] = $this->controllerWithRenderer();
+        $card = $controller->show('card', '123', $this->request());
+        $thumbnail = $controller->show('thumbnail', '123', $this->request());
+
+        $changedDefinition = new ImageVariantDefinition(
+            new ImageDimensions(320, 180),
+            ImageFormat::Jpeg,
+            ImageQuality::fromInt(75),
+            ImageBackground::color('#ffffff'),
+        );
+        [$changedController] = $this->controllerWithRenderer(cardDefinition: $changedDefinition);
+        $changed = $changedController->show('card', '123', $this->request());
+
+        self::assertNotSame($card->getHeaderLine('ETag'), $thumbnail->getHeaderLine('ETag'));
+        self::assertNotSame($card->getHeaderLine('ETag'), $changed->getHeaderLine('ETag'));
     }
 
     public function testInvalidHttpDatesAreIgnored(): void
@@ -226,10 +277,10 @@ final class ImageControllerTest extends TestCase
     /**
      * @return array{ImageController, RecordingControllerVariantRenderer, string}
      */
-    private function storedOriginal(): array
+    private function storedOriginal(string $sourceVersion = 'version123'): array
     {
-        [$controller, $renderer, $paths] = $this->controllerWithRenderer();
-        $asset = (new RecordingAssetResolver($paths))->resolve(123);
+        [$controller, $renderer, $paths] = $this->controllerWithRenderer(sourceVersion: $sourceVersion);
+        $asset = (new RecordingAssetResolver($sourceVersion))->resolve(123);
         self::assertInstanceOf(ImageAsset::class, $asset);
         $path = $paths->originalPath($asset);
         mkdir(dirname($path), 0775, true);
@@ -251,16 +302,24 @@ final class ImageControllerTest extends TestCase
     /**
      * @return array{ImageController, RecordingControllerVariantRenderer, ImageVariantPathResolver}
      */
-    private function controllerWithRenderer(): array
-    {
+    private function controllerWithRenderer(
+        string $sourceVersion = 'version123',
+        ?ImageVariantDefinition $cardDefinition = null,
+    ): array {
         $context = new ApplicationContext(
             Environment::Testing,
             new Path($this->root, $this->root . '/public'),
             DebugMode::disabled(),
         );
         $registry = new ImageVariantRegistry();
-        $registry->register('card', new ImageVariantDefinition(
+        $registry->register('card', $cardDefinition ?? new ImageVariantDefinition(
             new ImageDimensions(320, 180),
+            ImageFormat::Webp,
+            ImageQuality::fromInt(82),
+            ImageBackground::color('#ffffff'),
+        ));
+        $registry->register('thumbnail', new ImageVariantDefinition(
+            new ImageDimensions(120, 120),
             ImageFormat::Webp,
             ImageQuality::fromInt(82),
             ImageBackground::color('#ffffff'),
@@ -282,7 +341,7 @@ final class ImageControllerTest extends TestCase
         return [
             new ImageController(
                 $registry,
-                new RecordingAssetResolver($paths),
+                new RecordingAssetResolver($sourceVersion),
                 $generator,
                 $paths,
                 new Responses(new ResponseBuilder($factory, $factory)),
@@ -333,10 +392,7 @@ final class RecordingControllerVariantRenderer implements ImageVariantRendererIn
  */
 final readonly class RecordingAssetResolver implements ImageAssetResolverInterface
 {
-    /**
-     * Uses Framework paths to resolve the stored original reference
-     */
-    public function __construct(private ImageVariantPathResolver $paths) {}
+    public function __construct(private string $sourceVersion = 'version123') {}
 
     public function resolve(int $fileId): ?ImageAsset
     {
@@ -346,9 +402,9 @@ final readonly class RecordingAssetResolver implements ImageAssetResolverInterfa
 
         return new ImageAsset(
             'asset-123',
-            $this->paths->originalReference(
-                'asset-123',
-                'version123',
+            new ImageOriginalReference(
+                'images/testing/asset-123/original.png',
+                $this->sourceVersion,
                 ImageFormat::Png,
                 new ImageDimensions(1, 1),
             ),

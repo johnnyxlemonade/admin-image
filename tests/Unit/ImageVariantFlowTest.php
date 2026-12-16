@@ -64,8 +64,8 @@ final class ImageVariantFlowTest extends TestCase
         $paths = new ImageVariantPathResolver($context, new DirectoryPathGenerator());
         $asset = new ImageAsset(
             'asset-123',
-            $paths->originalReference(
-                'asset-123',
+            new ImageOriginalReference(
+                'images/testing/asset-123/version123/original.png',
                 'version123',
                 ImageFormat::Png,
                 new ImageDimensions(1, 1),

@@ -59,8 +59,11 @@ composer qa
 
 ## Private storage
 
-Image delivery streams files from the Framework path resolver. Persistent originals
-live under `storage/uploads/images/originals`; regeneratable variants live under
-`storage/cache/images`. URLs and HTTP cache validators are unchanged. Neither
-variants nor originals require direct web-server access to `public/uploads`.
+Image delivery streams each original from the validated upload-root-relative `storage_path` supplied
+by the owning metadata resolver. New originals use the Framework's token-based three-level shard;
+historical originals remain at their migrated stored paths. Regeneratable variants live under
+`storage/cache/images` and use the default three-level shard. Public URLs remain unchanged. Delivery
+uses weak ETags derived from the immutable source version and, for variants, the complete rendering
+definition without hashing the stored payload on every request. Neither variants nor originals
+require direct web-server access to `public/uploads`.
 There is no legacy-path fallback: deployment must coordinate the physical data move.

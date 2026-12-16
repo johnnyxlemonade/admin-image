@@ -23,6 +23,8 @@ use Lemonade\Framework\Image\Exception\ImageException;
 use Lemonade\Framework\Image\ImageVariantGenerator;
 use Lemonade\Framework\Image\ImageVariantPathResolver;
 use Lemonade\Framework\Image\Value\ImageAsset;
+use Lemonade\Framework\Image\Value\ImageVariantDefinition;
+use Lemonade\Framework\Image\Value\ImageVariantKey;
 use Lemonade\Image\Contract\ImageAssetResolverInterface;
 use Lemonade\Image\ImageUrlGenerator;
 use Lemonade\Image\ImageVariantRegistry;
@@ -30,7 +32,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * Delivers image variants and originals with content-based HTTP cache validation
+ * Delivers image variants and originals with versioned HTTP cache validation
  */
 final readonly class ImageController
 {
@@ -81,6 +83,7 @@ final readonly class ImageController
         return $this->responseForPath(
             path: $this->paths->variantPath($asset, $definition),
             contentType: $reference->format()->mimeType(),
+            etag: $this->variantEtag($asset, $definition),
             request: $request,
         );
     }
@@ -90,6 +93,7 @@ final readonly class ImageController
         return $this->responseForPath(
             path: $this->paths->originalPath($asset),
             contentType: $asset->original()->format()->mimeType(),
+            etag: $this->originalEtag($asset),
             request: $request,
         );
     }
@@ -97,6 +101,7 @@ final readonly class ImageController
     private function responseForPath(
         string $path,
         string $contentType,
+        string $etag,
         ServerRequestInterface $request,
     ): ResponseInterface {
         clearstatcache();
@@ -106,12 +111,6 @@ final readonly class ImageController
             return $this->notFound();
         }
 
-        $hash = @hash_file('sha256', $path);
-        if ($hash === false) {
-            return $this->notFound();
-        }
-
-        $etag = '"' . $hash . '"';
         $modifiedAt = min($modifiedAt, time());
         $cacheHeaders = [
             'Cache-Control' => 'public, max-age=0, must-revalidate',
@@ -153,13 +152,76 @@ final readonly class ImageController
 
     private function matchesEtag(string $header, string $etag): bool
     {
-        foreach (explode(',', $header) as $candidate) {
-            if (in_array(trim($candidate), ['*', $etag, 'W/' . $etag], true)) {
+        $opaqueTag = str_starts_with($etag, 'W/') ? substr($etag, 2) : $etag;
+        foreach ($this->entityTagCandidates($header) as $candidate) {
+            if ($candidate === '*') {
+                return true;
+            }
+
+            if (preg_match('/^(?:W\/)?("[\x21\x23-\x7E\x80-\xFF]*")$/D', $candidate, $matches) === 1
+                && $matches[1] === $opaqueTag
+            ) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Splits an entity-tag list without treating a comma inside the quoted opaque tag as a separator
+     *
+     * @return list<string>
+     */
+    private function entityTagCandidates(string $header): array
+    {
+        $candidates = [];
+        $start = 0;
+        $quoted = false;
+        $length = strlen($header);
+
+        for ($position = 0; $position < $length; $position++) {
+            if ($header[$position] === '"') {
+                $quoted = !$quoted;
+
+                continue;
+            }
+
+            if ($header[$position] === ',' && !$quoted) {
+                $candidates[] = trim(substr($header, $start, $position - $start));
+                $start = $position + 1;
+            }
+        }
+
+        if ($quoted) {
+            return [];
+        }
+
+        $candidates[] = trim(substr($header, $start));
+
+        return $candidates;
+    }
+
+    private function originalEtag(ImageAsset $asset): string
+    {
+        $identity = implode("\0", [
+            'original',
+            $asset->id(),
+            $asset->original()->sourceVersion(),
+            $asset->original()->format()->value,
+        ]);
+
+        return $this->weakEtag(hash('sha256', $identity));
+    }
+
+    private function variantEtag(ImageAsset $asset, ImageVariantDefinition $definition): string
+    {
+        return $this->weakEtag(ImageVariantKey::from($asset, $definition)->value());
+    }
+
+    private function weakEtag(string $identity): string
+    {
+        return 'W/"' . $identity . '"';
     }
 
     private function httpDateTimestamp(string $value): ?int
