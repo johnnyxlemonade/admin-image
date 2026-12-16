@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0 - 2026-12-16
+
+### Storage
+
+- Resolved image originals from authoritative validated storage paths while retaining deterministic
+  variant identity and lazy generation.
+
+### HTTP
+
+- Replaced per-request content hashing with deterministic weak ETags derived from image and
+  transformation metadata, preserving conditional request semantics without reading the full file.
+
+### Compatibility
+
+- Updated the Lemonade Framework requirement to `^2.0`.
+
 ## 1.0.1 - 2026-12-07
 
 ### CI/CD Security

@@ -18,12 +18,12 @@ remains authoritative for whether a source image is available.
 ## Requirements
 
 - PHP 8.3 or newer, tested on PHP 8.3, 8.4, 8.5 and 8.6.
-- `johnnyxlemonade/framework:^1.0`.
+- `johnnyxlemonade/framework:^2.0`.
 
 ## Installation
 
 ```bash
-composer require johnnyxlemonade/admin-image:^1.0
+composer require johnnyxlemonade/admin-image:^2.0
 ```
 
 Register `Lemonade\Image\ImagePackageServiceProvider` in the host application,
